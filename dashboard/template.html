@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Surveillance pompe | détection d'anomalies</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--text:#1d2733;--muted:#5d6b7a;--line:#1f3a5f;--grid:#e3e7ec;--ok:#2e7d4f;--bad:#c0392b;--accent:#1f3a5f}
+@media (prefers-color-scheme:dark){:root{--bg:#10151c;--card:#18202a;--text:#e6ebf0;--muted:#97a4b2;--line:#8fb4e3;--grid:#27313d;--ok:#5fc08a;--bad:#ef7a6c;--accent:#8fb4e3}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:20px 16px 40px}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;justify-content:space-between;margin-bottom:16px}
+h1{font-size:22px;margin:0}
+.sub{color:var(--muted);font-size:13px;margin-top:2px}
+select,button{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--grid);border-radius:8px;padding:7px 11px;cursor:pointer}
+button:hover,select:hover{border-color:var(--accent)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px}
+.kpi{background:var(--card);border:1px solid var(--grid);border-radius:12px;padding:12px 14px}
+.kpi b{display:block;font-size:26px;line-height:1.2}
+.kpi span{color:var(--muted);font-size:12.5px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px}
+@media(max-width:900px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--grid);border-radius:12px;padding:12px 14px}
+.chart{position:relative;margin-bottom:4px}
+.chart h3{font-size:12.5px;font-weight:600;margin:6px 0 2px;color:var(--muted)}
+canvas{width:100%;display:block}
+#tip{position:fixed;pointer-events:none;background:var(--card);color:var(--text);border:1px solid var(--accent);border-radius:8px;padding:7px 10px;font-size:12.5px;display:none;z-index:5;box-shadow:0 4px 14px rgba(0,0,0,.18);min-width:150px}
+#tip b{display:block;margin-bottom:2px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;color:var(--muted);font-weight:600;padding:4px 4px}
+td{padding:6px 4px;border-top:1px solid var(--grid)}
+tr.ev{cursor:pointer}tr.ev:hover td{background:var(--bg)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.ok{color:var(--ok);font-weight:600}.bad{color:var(--bad);font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin-bottom:6px}
+.note{color:var(--muted);font-size:12.5px;margin-top:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div><h1>Surveillance d'une pompe industrielle</h1>
+  <div class="sub">Détection d'anomalies sur 4 capteurs. Données entièrement simulées.</div></div>
+  <div><label for="ds" class="sub">Jeu de données </label>
+  <select id="ds"><option value="developpement">Développement (graine 42)</option><option value="validation">Validation (autre simulation)</option></select>
+  <button id="reset">Tout le mois</button></div>
+</header>
+<div class="kpis" id="kpis"></div>
+<div class="grid">
+  <div class="card">
+    <div class="legend" id="legend"></div>
+    <div id="charts"></div>
+  </div>
+  <div class="card">
+    <b>Incidents</b>
+    <div class="sub" style="margin-bottom:6px">Cliquez une ligne pour zoomer.</div>
+    <table><thead><tr><th>Type</th><th>Début</th><th>Délai</th></tr></thead><tbody id="rows"></tbody></table>
+  </div>
+</div>
+<p class="note">Zones colorées = incidents insérés dans la simulation. Barre rouge en haut de chaque graphique = alerte du détecteur (3 mesures anormales de suite). Le seuil et le modèle sont fixés sur la première semaine saine, sans regarder les incidents.</p>
+</div>
+<div id="tip"></div>
+<script>
+const DATA = /*__DATA__*/null;
+const CH = [["temperature_c","Température (°C)"],["vibration_mm_s","Vibration (mm/s)"],["pressure_bar","Pression (bar)"],["current_a","Courant (A)"]];
+const COL = {surchauffe:"#d1495b",usure_roulement:"#edae49",pic_pression:"#00798c",capteur_bloque:"#8e6fb0",fuite:"#2e86ab"};
+const NAME = {surchauffe:"Surchauffe",usure_roulement:"Usure roulement",pic_pression:"Pic de pression",capteur_bloque:"Capteur bloqué",fuite:"Fuite"};
+const STEP = DATA.step_min*60000, T0 = Date.parse(DATA.start+"Z");
+const $ = id => document.getElementById(id);
+let ds, view=[0,0], hover=null, canvases=[];
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const fmt = (i,withDate=true) => { const d=new Date(T0+i*STEP); const p=n=>String(n).padStart(2,"0");
+  return (withDate?`${p(d.getUTCDate())}/${p(d.getUTCMonth()+1)} `:"")+`${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`; };
+function setup(){
+  ds = DATA.sets[$("ds").value]; view=[0,ds.n-1];
+  const m = ds.metrics;
+  $("kpis").innerHTML = [
+    [`${m.events_detected}/${m.events_total}`,"incidents trouvés"],
+    [`${m.false_alert_episodes}`,`fausse(s) alerte(s) en ${ds.test_days} jours (${m.false_alerts_per_day}/jour)`],
+    [`${Math.round(m.median_delay_min)} min`,"délai médian avant la 1re alerte"],
+    [DATA.threshold.toFixed(2),"seuil du score (fixé sur la semaine saine)"]
+  ].map(([a,b])=>`<div class="kpi"><b>${a}</b><span>${b}</span></div>`).join("");
+  $("legend").innerHTML = Object.keys(COL).map(k=>`<span><i class="dot" style="background:${COL[k]}"></i>${NAME[k]}</span>`).join("");
+  $("rows").innerHTML = ds.events.map(e=>`<tr class="ev" data-i="${e.event_id}"><td><i class="dot" style="background:${COL[e.type]}"></i>${NAME[e.type]}</td><td>${fmt(e.start_idx)}</td><td class="${e.detected?"ok":"bad"}">${e.detected?(e.delay_min>=60?Math.floor(e.delay_min/60)+" h "+String(e.delay_min%60).padStart(2,"0"):e.delay_min+" min"):"raté"}</td></tr>`).join("");
+  document.querySelectorAll("tr.ev").forEach(tr=>tr.onclick=()=>{const e=ds.events[+tr.dataset.i]; view=[Math.max(0,e.start_idx-72),Math.min(ds.n-1,e.end_idx+72)]; draw();});
+  $("charts").innerHTML = "";
+  canvases = [...CH.map(([k,l])=>({key:k,label:l,h:120})),{key:"score",label:"Score d'anomalie (échelle log)",h:120}].map(c=>{
+    const box=document.createElement("div"); box.className="chart";
+    box.innerHTML=`<h3>${c.label}</h3>`; const cv=document.createElement("canvas"); box.appendChild(cv); $("charts").appendChild(box);
+    cv.onmousemove=ev=>{const r=cv.getBoundingClientRect(); const x=ev.clientX-r.left; const i=Math.round(view[0]+(x-52)/(r.width-60)*(view[1]-view[0]));
+      hover=Math.max(view[0],Math.min(view[1],i)); draw(); tip(ev);};
+    cv.onmouseleave=()=>{hover=null;$("tip").style.display="none";draw();};
+    return {...c,cv};
+  });
+  draw();
+}
+function tip(ev){
+  if(hover==null)return; const t=$("tip"); const i=hover;
+  const st = ds.alert[i]?`<span class="bad">alerte${ds.cause[i]?" : "+ds.cause[i]:""}</span>`:ds.score[i]==null?"échauffement":ds.score[i]>DATA.threshold?"anomalie, pas encore d'alerte":"normal";
+  t.innerHTML=`<b>${fmt(i)}</b>`+CH.map(([k,l])=>`${l.split(" (")[0]} : ${ds.ch[k][i].toFixed(2)}`).join("<br>")+`<br>score : ${ds.score[i]==null?"-":ds.score[i].toFixed(2)}<br>${st}`;
+  t.style.display="block"; const w=t.offsetWidth; t.style.left=Math.min(innerWidth-w-8,ev.clientX+14)+"px"; t.style.top=(ev.clientY+14)+"px";
+}
+function draw(){
+  const dpr=devicePixelRatio||1, [a,b]=view, span=Math.max(1,b-a);
+  canvases.forEach((c,ci)=>{
+    const cv=c.cv, W=cv.clientWidth||600, H=c.h; cv.width=W*dpr; cv.height=(H+ (ci==canvases.length-1?18:0))*dpr; cv.style.height=(H+(ci==canvases.length-1?18:0))+"px";
+    const g=cv.getContext("2d"); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,W,cv.height);
+    const L=52,R=8,Tp=6,B=H-8, x=i=>L+(i-a)/span*(W-L-R);
+    const isScore=c.key==="score"; const vals = isScore?ds.score:ds.ch[c.key];
+    let lo=Infinity,hi=-Infinity; for(let i=a;i<=b;i++){const v=vals[i]; if(v==null)continue; const w=isScore?Math.log10(Math.max(v,0.3)):v; lo=Math.min(lo,w);hi=Math.max(hi,w);}
+    if(isScore){lo=Math.min(lo,Math.log10(0.5));hi=Math.max(hi,Math.log10(DATA.threshold*1.3));}
+    const pad=(hi-lo)*0.08||1; lo-=pad;hi+=pad; const y=v=>Tp+(1-((isScore?Math.log10(Math.max(v,0.3)):v)-lo)/(hi-lo))*(B-Tp);
+    g.font="11px system-ui";g.fillStyle=css("--muted");g.strokeStyle=css("--grid");g.lineWidth=1;
+    for(let k=0;k<=3;k++){const yy=Tp+k/3*(B-Tp); g.beginPath();g.moveTo(L,yy);g.lineTo(W-R,yy);g.stroke();
+      const val=hi-(k/3)*(hi-lo); g.fillText(isScore?Math.pow(10,val).toFixed(1):val.toFixed(val>20?0:1),4,yy+4);}
+    ds.events.forEach(e=>{ if(e.end_idx<a||e.start_idx>b)return; const x1=x(Math.max(a,e.start_idx)),x2=x(Math.min(b,e.end_idx)); g.fillStyle=COL[e.type]+"40"; g.fillRect(x1,Tp,Math.max(2,x2-x1),B-Tp);});
+    if(isScore){g.strokeStyle=css("--bad");g.setLineDash([5,4]);g.beginPath();g.moveTo(L,y(DATA.threshold));g.lineTo(W-R,y(DATA.threshold));g.stroke();g.setLineDash([]);}
+    g.strokeStyle=css("--line");g.lineWidth=1;g.beginPath();let open=false;
+    const stride=Math.max(1,Math.floor(span/(W*2)));
+    for(let i=a;i<=b;i+=stride){const v=vals[i]; if(v==null){open=false;continue;} if(!open){g.moveTo(x(i),y(v));open=true;}else g.lineTo(x(i),y(v));}
+    g.stroke();
+    g.fillStyle=css("--bad"); let s=-1; for(let i=a;i<=b+1;i++){const on=i<=b&&ds.alert[i]; if(on&&s<0)s=i; if(!on&&s>=0){g.fillRect(x(s),0,Math.max(2,x(i-1)-x(s)),4);s=-1;}}
+    if(ci===canvases.length-1){g.fillStyle=css("--muted");const n=Math.max(2,Math.floor((W-L)/115));for(let k=0;k<=n;k++){const i=Math.round(a+k/n*span);g.fillText(fmt(i,span>600),Math.min(W-70,Math.max(L-10,x(i)-24)),H+10);}}
+    if(hover!=null&&hover>=a&&hover<=b){g.strokeStyle=css("--accent");g.lineWidth=1;g.beginPath();g.moveTo(x(hover),Tp);g.lineTo(x(hover),B);g.stroke();}
+  });
+}
+$("ds").onchange=setup; $("reset").onclick=()=>{view=[0,ds.n-1];draw();}; addEventListener("resize",draw);
+setup();
+</script>
+</body>
+</html>
